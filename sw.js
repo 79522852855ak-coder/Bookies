@@ -48,3 +48,36 @@ self.addEventListener('fetch', (e) => {
     return net;
   }));
 });
+
+// ---- Update check (added): compares server files with the cached copy.
+// If anything changed, the new files are cached and open pages get "update-ready",
+// the page then shows "Доступна новая версия" with a button to reload.
+let __updChecking = null;
+async function __checkForUpdate(cacheName, files) {
+  const fresh = [];
+  for (const f of files) {
+    const res = await fetch(f, { cache: 'no-cache' });
+    if (!res.ok) throw new Error('fetch ' + f);
+    fresh.push([f, res]);
+  }
+  const cache = await caches.open(cacheName);
+  let changed = false;
+  for (const [f, res] of fresh) {
+    const old = await cache.match(f, { ignoreSearch: true });
+    const a = new Uint8Array(await res.clone().arrayBuffer());
+    const b = old ? new Uint8Array(await old.arrayBuffer()) : null;
+    if (!b || a.length !== b.length || a.some((v, i) => v !== b[i])) { changed = true; break; }
+  }
+  if (!changed) return false;
+  for (const [f, res] of fresh) await cache.put(f, res);
+  return true;
+}
+self.addEventListener('message', e => {
+  if (e.data !== 'check-update') return;
+  if (!__updChecking) __updChecking = __checkForUpdate('shell-' + VERSION, SHELL).catch(() => false).finally(() => { __updChecking = null; });
+  e.waitUntil(__updChecking.then(async changed => {
+    if (!changed) return;
+    const list = await self.clients.matchAll({ type: 'window' });
+    list.forEach(c => c.postMessage('update-ready'));
+  }));
+});
